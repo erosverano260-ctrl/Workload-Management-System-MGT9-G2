@@ -52,6 +52,7 @@ CREATE TABLE `courses` (
   `course_id` int(11) NOT NULL,
   `course_code` varchar(10) NOT NULL,
   `course_name` varchar(100) NOT NULL,
+  `major` varchar(100) NOT NULL DEFAULT 'General',
   `year_level` tinyint(4) NOT NULL,
   `units` tinyint(4) NOT NULL,
   `status` enum('Open','Closed') DEFAULT 'Open'

@@ -14,8 +14,9 @@ Each role is bounced to its own area if it opens the other's URL. All admin JSON
 2. phpMyAdmin → import `sql/workload_db.sql`.
 3. Run `sql/instructors_migration.sql` once.
 4. Run `sql/roles_migration.sql` once (adds the `admins` table + instructor login columns).
-5. Open `http://localhost/ee-workload-system/` → **Create the administrator account** (`setup.php`; it locks itself once an admin exists).
-6. Admin → **Instructors**: new instructors get a portal login automatically (a temporary password is shown **once**). For existing instructors press **Reset password**. Instructors must choose their own password at first sign-in.
+5. Run `sql/course_majors_migration.sql` once to add major-based subject grouping to the catalog and semester manager.
+6. Open `http://localhost/ee-workload-system/` → **Create the administrator account** (`setup.php`; it locks itself once an admin exists).
+7. Admin → **Instructors**: new instructors get a portal login automatically (a temporary password is shown **once**). For existing instructors press **Reset password**. Instructors must choose their own password at first sign-in.
 
 Database settings: `includes/db.php`.
 

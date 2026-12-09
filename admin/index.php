@@ -86,7 +86,7 @@ require '../includes/header.php';
     </div>
     <div class="dash-actions">
       <a href="schedule.php" class="primary-btn">+ Create Workload</a>
-      <a href="courses.php" class="primary-btn">Manage Courses</a>
+      <a href="semesters.php" class="primary-btn">Manage Semesters</a>
     </div>
   </div>
 
@@ -161,7 +161,7 @@ require '../includes/header.php';
 </section>
 
 <section class="quick-grid">
-<a href="courses.php" class="quick-card"><b>▦</b><div><strong>Course Catalog</strong><small>Add, edit and close courses</small></div><span>→</span></a>
+<a href="semesters.php" class="quick-card"><b>▦</b><div><strong>Semester Management</strong><small>Manage semester records and subjects</small></div><span>→</span></a>
 <a href="schedule.php" class="quick-card"><b>◷</b><div><strong>Class Schedule</strong><small>Build and print the weekly workload</small></div><span>→</span></a>
 <a href="classrooms.php" class="quick-card"><b>⌂</b><div><strong>Classrooms</strong><small>Check room capacity and use</small></div><span>→</span></a>
 <a href="instructors.php" class="quick-card"><b>♙</b><div><strong>Instructors</strong><small>Edit faculty availability</small></div><span>→</span></a>
