@@ -9,24 +9,28 @@ requireRole('admin');
 
 $db = new database();
 $conn = $db->connect();
+$activeSemesterRow = $conn->query("SELECT semester_id, academic_year, term FROM semesters WHERE status='Active' ORDER BY semester_id DESC LIMIT 1")->fetch_assoc();
+$activeSemesterId = $activeSemesterRow ? (int)$activeSemesterRow['semester_id'] : 0;
 
 $DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday'];
 $CLASS_TYPES = ['Lecture', 'Laboratory'];
 
 /** True if another class already uses $col ('room_id' or 'faculty_id') = $val on that day, overlapping [start,end). */
 function hasOverlap(mysqli $c, string $col, int $val, string $day, string $start, string $end, int $ignoreId): bool {
-    if (!in_array($col, ['room_id', 'faculty_id'], true)) return false;   // $col is never user input
-    $stmt = $c->prepare("SELECT 1 FROM schedules WHERE $col = ? AND day_of_week = ? AND start_time < ? AND end_time > ? AND schedule_id <> ? LIMIT 1");
-    $stmt->bind_param('isssi', $val, $day, $end, $start, $ignoreId);
+    global $activeSemesterId;
+    if (!in_array($col, ['room_id', 'faculty_id'], true)) return false;
+    $stmt = $c->prepare("SELECT 1 FROM schedules WHERE $col = ? AND day_of_week = ? AND start_time < ? AND end_time > ? AND schedule_id <> ? AND (? = 0 OR semester_id = ?) LIMIT 1");
+    $stmt->bind_param('isssiii', $val, $day, $end, $start, $ignoreId, $activeSemesterId, $activeSemesterId);
     $stmt->execute();
     return (bool)$stmt->get_result()->fetch_row();
 }
 
 /** True if this SECTION already has a class overlapping [start,end) that day (a section can't be in two places). */
 function hasSectionOverlap(mysqli $c, ?string $section, string $day, string $start, string $end, int $ignoreId): bool {
+    global $activeSemesterId;
     if ($section === null || $section === '') return false;
-    $stmt = $c->prepare("SELECT 1 FROM schedules WHERE section = ? AND day_of_week = ? AND start_time < ? AND end_time > ? AND schedule_id <> ? LIMIT 1");
-    $stmt->bind_param('ssssi', $section, $day, $end, $start, $ignoreId);
+    $stmt = $c->prepare("SELECT 1 FROM schedules WHERE section = ? AND day_of_week = ? AND start_time < ? AND end_time > ? AND schedule_id <> ? AND (? = 0 OR semester_id = ?) LIMIT 1");
+    $stmt->bind_param('ssssiii', $section, $day, $end, $start, $ignoreId, $activeSemesterId, $activeSemesterId);
     $stmt->execute();
     return (bool)$stmt->get_result()->fetch_row();
 }
@@ -106,8 +110,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->bind_param("iiissssssi", $courseId, $facultyId, $roomId, $section, $classType, $day, $start, $end, $color, $scheduleId);
                 $msg = 'Workload updated.';
             } else {
-                $stmt = $conn->prepare("INSERT INTO schedules (course_id, faculty_id, room_id, section, class_type, day_of_week, start_time, end_time, cell_color) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-                $stmt->bind_param("iiissssss", $courseId, $facultyId, $roomId, $section, $classType, $day, $start, $end, $color);
+                $stmt = $conn->prepare("INSERT INTO schedules (semester_id, course_id, faculty_id, room_id, section, class_type, day_of_week, start_time, end_time, cell_color) VALUES (NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt->bind_param("iiiissssss", $activeSemesterId, $courseId, $facultyId, $roomId, $section, $classType, $day, $start, $end, $color);
                 $msg = 'Workload created.';
             }
             $stmt->execute();
@@ -141,11 +145,15 @@ $sql = "SELECT s.*, c.course_code, c.course_name, c.year_level, r.room_name, f.f
         FROM schedules s
         JOIN courses c ON c.course_id = s.course_id
         JOIN rooms r   ON r.room_id   = s.room_id
-        LEFT JOIN faculty f ON f.faculty_id = s.faculty_id
-        ORDER BY FIELD(s.day_of_week,'Monday','Tuesday','Wednesday','Thursday','Friday'), s.start_time";
+        LEFT JOIN faculty f ON f.faculty_id = s.faculty_id";
+$sql .= $activeSemesterId ? ' WHERE s.semester_id = '.(int)$activeSemesterId : '';
+$sql .= " ORDER BY FIELD(s.day_of_week,'Monday','Tuesday','Wednesday','Thursday','Friday'), s.start_time";
 $allEntries = $conn->query($sql)->fetch_all(MYSQLI_ASSOC);
 
-$coursesOpen = $conn->query("SELECT course_id, course_code, course_name, year_level, units FROM courses WHERE status='Open' ORDER BY course_code")->fetch_all(MYSQLI_ASSOC);
+if ($activeSemesterId) {
+    $stCourses = $conn->prepare("SELECT c.course_id,c.course_code,c.course_name,c.year_level,c.units FROM semester_courses sc JOIN courses c ON c.course_id=sc.course_id WHERE sc.semester_id=? AND c.status='Open' ORDER BY c.course_code");
+    $stCourses->bind_param('i',$activeSemesterId); $stCourses->execute(); $coursesOpen=$stCourses->get_result()->fetch_all(MYSQLI_ASSOC);
+} else { $coursesOpen = $conn->query("SELECT course_id, course_code, course_name, year_level, units FROM courses WHERE status='Open' ORDER BY course_code")->fetch_all(MYSQLI_ASSOC); }
 $roomsList   = $conn->query("SELECT room_id, room_name FROM rooms ORDER BY room_name")->fetch_all(MYSQLI_ASSOC);
 
 $byDay = array_fill_keys($DAYS, []);
@@ -170,6 +178,7 @@ foreach ($allEntries as $e) {
 </div>
 
 <?php if ($flash): ?><div class="flash <?= h($flash['type']) ?> no-print"><?= h($flash['msg']) ?></div><?php endif; ?>
+<?php if ($activeSemesterRow): ?><div class="ui-notice no-print" style="margin-bottom:14px"><strong>Active semester:</strong> <?=h($activeSemesterRow['term'])?> · AY <?=h($activeSemesterRow['academic_year'])?>. New workloads will be saved under this semester.</div><?php else: ?><div class="ui-notice no-print" style="margin-bottom:14px">No active semester is set. <a href="semesters.php">Create and activate a semester</a> to organize new schedules.</div><?php endif; ?>
 
 <?php $oldSections = (int)$conn->query("SELECT COUNT(*) AS n FROM schedules WHERE section LIKE 'BSIT-%'")->fetch_assoc()['n']; ?>
 <?php if ($oldSections): ?>

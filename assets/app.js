@@ -46,7 +46,12 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('courseSearch')?.addEventListener('input', function () {
         const q = this.value.toLowerCase();
         document.querySelectorAll('.searchable').forEach(c => {
-            c.style.display = c.innerText.toLowerCase().includes(q) ? '' : 'none';
+            const group = c.closest('.major-group');
+            const major = group?.querySelector('.major-group-heading')?.innerText.toLowerCase() || '';
+            c.style.display = c.innerText.toLowerCase().includes(q) || major.includes(q) ? '' : 'none';
+        });
+        document.querySelectorAll('.major-group').forEach(group => {
+            group.hidden = !Array.from(group.querySelectorAll('.searchable')).some(course => course.style.display !== 'none');
         });
     });
 

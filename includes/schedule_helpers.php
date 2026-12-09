@@ -56,7 +56,7 @@ function loadFacultySchedule(mysqli $c, int $facultyId): array {
          FROM schedules s
          JOIN courses c ON c.course_id = s.course_id
          JOIN rooms r   ON r.room_id   = s.room_id
-         WHERE s.faculty_id = ?
+         WHERE s.faculty_id = ? AND (NOT EXISTS (SELECT 1 FROM semesters WHERE status='Active') OR s.semester_id = (SELECT semester_id FROM semesters WHERE status='Active' ORDER BY semester_id DESC LIMIT 1))
          ORDER BY FIELD(s.day_of_week,'Monday','Tuesday','Wednesday','Thursday','Friday'), s.start_time");
     $stmt->bind_param('i', $facultyId);
     $stmt->execute();
@@ -356,6 +356,7 @@ function decide_schedule_change(mysqli $c, int $requestId, bool $approve, string
             $section   = (string)$base['section'];
             $cellColor = (string)($base['cell_color'] ?? '#ffb100');
             $hasClassType = array_key_exists('class_type', $base);
+            $semesterId = (int)($base['semester_id'] ?? 0);
             $classType = (string)($base['class_type'] ?? 'Lecture');
 
             $upd = $c->prepare("UPDATE schedules SET day_of_week = ?, start_time = ?, end_time = ? WHERE schedule_id = ?");
@@ -377,16 +378,16 @@ function decide_schedule_change(mysqli $c, int $requestId, bool $approve, string
                 }
             } elseif (count($slots) > count($blockRows)) {
                 if ($hasClassType) {
-                    $ins = $c->prepare("INSERT INTO schedules (course_id, faculty_id, room_id, section, class_type, day_of_week, start_time, end_time, cell_color) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    $ins = $c->prepare("INSERT INTO schedules (semester_id, course_id, faculty_id, room_id, section, class_type, day_of_week, start_time, end_time, cell_color) VALUES (NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?, ?, ?)");
                 } else {
-                    $ins = $c->prepare("INSERT INTO schedules (course_id, faculty_id, room_id, section, day_of_week, start_time, end_time, cell_color) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                    $ins = $c->prepare("INSERT INTO schedules (semester_id, course_id, faculty_id, room_id, section, day_of_week, start_time, end_time, cell_color) VALUES (NULLIF(?,0), ?, ?, ?, ?, ?, ?, ?, ?)");
                 }
                 for ($i = count($blockRows); $i < count($slots); $i++) {
                     [$sTime, $eTime] = $slots[$i];
                     if ($hasClassType) {
-                        $ins->bind_param('iiissssss', $courseId, $facultyId, $roomId, $section, $classType, $newDayStr, $sTime, $eTime, $cellColor);
+                        $ins->bind_param('iiiissssss', $semesterId, $courseId, $facultyId, $roomId, $section, $classType, $newDayStr, $sTime, $eTime, $cellColor);
                     } else {
-                        $ins->bind_param('iiisssss', $courseId, $facultyId, $roomId, $section, $newDayStr, $sTime, $eTime, $cellColor);
+                        $ins->bind_param('iiiisssss', $semesterId, $courseId, $facultyId, $roomId, $section, $newDayStr, $sTime, $eTime, $cellColor);
                     }
                     $ins->execute();
                 }

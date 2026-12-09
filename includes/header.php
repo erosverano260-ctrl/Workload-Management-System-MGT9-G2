@@ -36,7 +36,7 @@ if ($conn) {
     <div class="brand"><img src="../assets/ee-logo.png" alt=""><span>EE Workload Management <small style="display:block;font-weight:600;color:var(--amber);font-size:11px">CHAIRMAN</small></span><button type="button" class="nav-toggle" id="navToggle" aria-label="Collapse menu" aria-expanded="true" title="Collapse menu">‹</button></div>
     <nav>
         <a href="index.php" class="<?= $page==='dashboard'?'active':'' ?>"><b>▦</b> Dashboard</a>
-        <a href="courses.php" class="<?= $page==='courses'?'active':'' ?>"><b>▤</b> Course Catalog</a>
+        <a href="semesters.php" class="<?= $page==='semesters'?'active':'' ?>"><b>▤</b> Semester Management</a>
         <a href="classrooms.php" class="<?= $page==='rooms'?'active':'' ?>"><b>⌂</b> Classrooms</a>
         <a href="instructors.php" class="<?= $page==='instructors'?'active':'' ?>"><b>♙</b> Instructors</a>
         <a href="approvals.php" class="<?= $page==='approvals'?'active':'' ?>"><b>✔</b> Approvals <span class="nav-badge" <?= $navPending ? '' : 'hidden' ?>><?= $navPending ?></span></a>

@@ -49,10 +49,16 @@ function load_program_entries(mysqli $c, string $by = '', $val = null): array {
             JOIN courses c ON c.course_id = s.course_id
             JOIN rooms r   ON r.room_id   = s.room_id
             LEFT JOIN faculty f ON f.faculty_id = s.faculty_id";
-    if (isset($cols[$by])) $sql .= " WHERE {$cols[$by][0]} = ?";
+    $active = $c->query("SELECT semester_id FROM semesters WHERE status='Active' ORDER BY semester_id DESC LIMIT 1")->fetch_assoc();
+    $hasActive = (bool)$active; $activeId = $hasActive ? (int)$active['semester_id'] : 0;
+    if ($hasActive && isset($cols[$by])) { $sql .= " WHERE s.semester_id = ? AND {$cols[$by][0]} = ?"; }
+    elseif ($hasActive) { $sql .= " WHERE s.semester_id = ?"; }
+    elseif (isset($cols[$by])) { $sql .= " WHERE {$cols[$by][0]} = ?"; }
     $sql .= " ORDER BY FIELD(s.day_of_week,'Monday','Tuesday','Wednesday','Thursday','Friday'), s.start_time";
     $st = $c->prepare($sql);
-    if (isset($cols[$by])) $st->bind_param($cols[$by][1], $val);
+    if ($hasActive && isset($cols[$by])) { $type = $cols[$by][1] === 's' ? 'is' : 'ii'; $st->bind_param($type, $activeId, $val); }
+    elseif ($hasActive) { $st->bind_param('i', $activeId); }
+    elseif (isset($cols[$by])) { $st->bind_param($cols[$by][1], $val); }
     $st->execute();
     $rows = merge_adjacent($st->get_result()->fetch_all(MYSQLI_ASSOC));
     foreach ($rows as &$r) $r['section'] = section_label($r['section']);
