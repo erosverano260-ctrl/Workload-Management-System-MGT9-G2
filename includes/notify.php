@@ -95,7 +95,11 @@ if (!function_exists('pending_approval_count')) {
             ensure_approval_schema($c);
             $a = (int)$c->query("SELECT COUNT(*) AS n FROM faculty_designations WHERE status = 'Pending'")->fetch_assoc()['n'];
             $b = (int)$c->query("SELECT COUNT(*) AS n FROM overload_sessions WHERE status = 'Pending'")->fetch_assoc()['n'];
-            return $a + $b;
+            $n = $a + $b;
+            foreach (["faculty_time_blocks WHERE status = 'Pending' OR remove_requested = 1", "faculty_workload_requests WHERE status = 'Pending'"] as $from) {
+                try { $n += (int)$c->query("SELECT COUNT(*) AS n FROM $from")->fetch_assoc()['n']; } catch (Throwable $e) {}   // table appears on first use
+            }
+            return $n;
         } catch (Throwable $e) { return 0; }
     }
 }

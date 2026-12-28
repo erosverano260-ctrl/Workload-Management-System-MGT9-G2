@@ -4,6 +4,10 @@ require '../includes/db.php';
 require '../includes/auth.php';
 require '../includes/ui.php';
 require '../includes/schedule_helpers.php';
+require '../includes/workload_requests.php';
+require_once '../includes/approvals.php';
+require '../includes/time_blocks.php';
+require '../includes/time_blocks_ui.php';
 requireRole('faculty');
 date_default_timezone_set('Asia/Manila');
 
@@ -11,6 +15,27 @@ $conn    = (new database())->connect();
 $inst    = loadInstructor($conn, currentUserId());
 $facId   = (int)$inst['faculty_id'];
 $entries = loadFacultySchedule($conn, $facId);
+ensure_workload_request_schema($conn);
+ensure_time_block_schema($conn);
+$workloadFlash = null;
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['workload_action'])) {
+    csrf_verify(); $wa=$_POST['workload_action']; $err=null;
+    if ($wa==='function_add') { $key=(string)($_POST['function_key']??''); $names=['research'=>'Research','extension'=>'Extension','imp'=>'IMP','consultation'=>'Consultation']; $hrs=max(0,min(40,(float)($_POST['hours']??0))); if(!isset($names[$key])||$hrs<=0)$err='Choose a function and enter hours greater than zero.'; else $err=submit_workload_request($conn,$facId,'function','add',$key,$names[$key],$hrs); }
+    elseif ($wa==='function_drop') { $key=(string)($_POST['item_key']??''); $items=load_faculty_workload_items($conn,$facId,'function'); foreach($items as $it) if($it['item_key']===$key)$err=submit_workload_request($conn,$facId,'function','drop',$key,$it['item_name'],(float)$it['hours']); if($err===null && !array_filter($items,fn($it)=>$it['item_key']===$key))$err='That function is not active.'; }
+    elseif ($wa==='designation_add') { $did=(int)($_POST['designation_id']??0); $st=$conn->prepare('SELECT name,hours,service_credit FROM designations WHERE designation_id=?');$st->bind_param('i',$did);$st->execute();$d=$st->get_result()->fetch_assoc(); if(!$d)$err='Choose a valid designation.'; else $err=submit_workload_request($conn,$facId,'designation','add',(string)$did,$d['name'],(float)$d['hours'],(float)$d['service_credit']); }
+    elseif ($wa==='designation_drop') { $did=(int)($_POST['designation_id']??0);$st=$conn->prepare("SELECT d.name,d.hours,d.service_credit FROM faculty_designations fd JOIN designations d ON d.designation_id=fd.designation_id WHERE fd.faculty_id=? AND fd.designation_id=? AND fd.status='Approved'");$st->bind_param('ii',$facId,$did);$st->execute();$d=$st->get_result()->fetch_assoc();if(!$d)$err='That designation is not currently approved.';else $err=submit_workload_request($conn,$facId,'designation','drop',(string)$did,$d['name'],(float)$d['hours'],(float)$d['service_credit']); }
+    flash_set($err?'error':'success',$err?:'Your request has been sent to the chairman for approval.'); redirect('schedule.php');
+}
+$activeFunctions=load_faculty_workload_items($conn,$facId,'function');
+$activeDesignations=load_designations($conn,$facId);
+$progressLoad=faculty_load(load_program_entries($conn,'faculty',$facId),$activeDesignations,[],load_other_workload($conn,$facId));
+$progressTarget=(float)FACULTY_WEEK_HOURS;
+$progressTotal=round((float)$progressLoad['comp']+(float)$progressLoad['other']+(float)$progressLoad['desHrs'],1);
+$progressHours=min($progressTarget,max(0.0,$progressTotal));
+$progressPercent=$progressTarget>0?round($progressHours/$progressTarget*100,1):0.0;
+$progressRemaining=max(0.0,round($progressTarget-$progressTotal,1));
+$designationCatalog=$conn->query('SELECT designation_id,name,hours,service_credit FROM designations ORDER BY name')->fetch_all(MYSQLI_ASSOC);
+$workloadRequests=$conn->prepare('SELECT * FROM faculty_workload_requests WHERE faculty_id=? ORDER BY created_at DESC LIMIT 12');$workloadRequests->bind_param('i',$facId);$workloadRequests->execute();$workloadRequests=$workloadRequests->get_result()->fetch_all(MYSQLI_ASSOC);
 
 /* Load rooms for room-change requests */
 $roomsList = [];
@@ -79,6 +104,7 @@ $otherSegments = $buildSegments($otherMerged);
 $hidden = max(0, count($entries) - count(array_unique(array_map(fn($x) => (int)($x[3]['schedule_id'] ?? 0), $segments))));
 $lbl = fn(int $m) => ((intdiv($m, 60) % 12) ?: 12) . ':' . str_pad((string)($m % 60), 2, '0', STR_PAD_LEFT);
 
+$blocks = tb_load($conn, $facId);
 require '../includes/faculty_header.php';
 ?>
 <style>
@@ -111,6 +137,19 @@ require '../includes/faculty_header.php';
     .primary-btn:disabled:hover { background: var(--amber); transform: none; box-shadow: none; }
     .req-howto { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; background: #fff8ea; border: 1px solid #f3d58a; color: #6b4e00; font-size: 13px; line-height: 1.5; }
     .req-howto strong { color: #4a3500; }
+    .workload-progress-card { display:grid; grid-template-columns:minmax(180px,1fr) minmax(180px,2fr) auto; align-items:center; gap:12px; margin:0 0 12px; padding:12px 14px; border:1px solid #cbd5e1; border-radius:10px; background:#f8fafc; }
+    .workload-progress-title { display:flex; flex-direction:column; gap:3px; font-size:13px; }
+    .workload-progress-title small { color:#64748b; font-size:11px; }
+    .workload-progress-track { height:12px; overflow:hidden; border:1px solid #94a3b8; border-radius:999px; background:#e2e8f0; }
+    .workload-progress-track span { display:block; height:100%; border-radius:inherit; background:#22a06b; transition:width .2s ease; }
+    .workload-progress-total { min-width:90px; text-align:right; font-size:14px; font-weight:700; color:#0f172a; }
+    .workload-progress-remaining { grid-column:2 / 4; margin-top:-8px; text-align:right; color:#475569; font-size:12px; }
+    @media (max-width:640px) {
+        .workload-progress-card { grid-template-columns:1fr auto; }
+        .workload-progress-title { grid-column:1 / -1; }
+        .workload-progress-track { grid-column:1; }
+        .workload-progress-remaining { grid-column:1 / -1; }
+    }
 
     /* Other instructors' blocks: only shown when auto-filtered by room + overlapping time */
     .tt-other-blk {
@@ -217,8 +256,6 @@ require '../includes/faculty_header.php';
     </div>
 
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-        <button class="primary-btn" type="button" id="sendRequestBtn" disabled title="Move, resize or change the room of a class first">✉ Send Change Request</button>
-        <button class="primary-btn" type="button" id="resetMovesBtn" disabled title="Nothing to reset yet">↺ Reset Changes</button>
         <a href="print.php" class="primary-btn" style="text-decoration:none">📄 Official class program</a>
         <button class="primary-btn" type="button" onclick="window.print()">🖨 Print this grid</button>
         <a href="export_excel.php" class="primary-btn" style="text-decoration:none" title="Excel download, long bond (8.5 × 13 in)">⬇ Export Excel</a>
@@ -229,11 +266,32 @@ require '../includes/faculty_header.php';
 </div>
 
 
+<?php $wlFlash=flash_get(); if($wlFlash): ?><div class="flash <?= h($wlFlash['type']) ?> no-print"><?= h($wlFlash['msg']) ?></div><?php endif; ?>
+<div class="f-card no-print" style="margin:14px 0;padding:18px;border:1px solid var(--border);border-radius:12px;background:#fff">
+
+
 <?php if ($entries): ?>
 <div class="req-howto no-print">
     <strong>How to request a change:</strong> click a class to select it, then <strong>drag it</strong> to another time slot or day,
     <strong>drag its top / bottom edge</strong> to resize it, or pick another room in the bar that appears.
-    <em>Send Change Request</em> and <em>Reset Changes</em> switch on once you have made at least one change. Nothing is final until the chair approves it.
+    Plot functions or designations and make schedule edits first, then send everything together for approval. Nothing is final until the chair approves it.
+</div>
+
+<div class="workload-progress-card" aria-label="Workload progress">
+    <div class="workload-progress-title">
+        <strong>Progress toward 40 hours</strong>
+        <small>Approved teaching, function, and designation blocks</small>
+    </div>
+    <div class="workload-progress-track" role="progressbar" aria-label="Approved hours toward the 40-hour requirement"
+         aria-valuemin="0" aria-valuemax="<?= h(nf($progressTarget)) ?>" aria-valuenow="<?= h(nf($progressHours)) ?>">
+        <span style="width:<?= h((string)$progressPercent) ?>%"></span>
+    </div>
+    <div class="workload-progress-total"><?= nf($progressTotal) ?> / <?= nf($progressTarget) ?> hrs</div>
+    <div class="workload-progress-remaining">
+        <?php if ($progressTotal > $progressTarget): ?>Over by <?= nf($progressTotal-$progressTarget) ?> hrs
+        <?php elseif ($progressRemaining <= 0): ?>40-hour requirement reached
+        <?php else: ?><?= nf($progressRemaining) ?> hrs remaining<?php endif; ?>
+    </div>
 </div>
 <?php endif; ?>
 
@@ -246,7 +304,15 @@ require '../includes/faculty_header.php';
         <option value="<?= (int)$rm['room_id'] ?>"><?= h($rm['room_name']) ?></option>
         <?php endforeach; ?>
     </select>
-    <div class="req-status" id="pendingMoveCount">No pending changes</div>
+</div>
+
+<div class="room-change-bar no-print is-visible" id="scheduleRequestBar" role="group" aria-label="Schedule change request">
+    <label for="facultyNote">Note for schedule changes (optional):</label>
+    <input id="facultyNote" type="text" maxlength="200" placeholder="Add context for schedule changes"
+           style="height:32px;min-width:220px;padding:0 8px;border:1px solid #94a3b8;border-radius:7px;font:inherit">
+    <div class="req-status" id="pendingMoveCount" aria-live="polite">No pending changes</div>
+    <button class="primary-btn" type="button" id="sendRequestBtn" disabled title="Make a schedule, function, or designation change first">✉ Send All Changes</button>
+    <button class="primary-btn" type="button" id="resetMovesBtn" disabled title="Nothing to reset yet">↺ Reset Changes</button>
 </div>
 
 <div class="print-header">
@@ -259,8 +325,9 @@ require '../includes/faculty_header.php';
 </div>
 
 <?php if (!$entries): ?>
-    <div class="empty">No classes are assigned to you yet. Once the department assigns them, they'll appear here.</div>
-<?php else: ?>
+    <div class="empty no-print">No classes are assigned to you yet. You can still plot other functions and designations below.</div>
+<?php endif; ?>
+<?php tb_render_tools($designationCatalog, $blocks); ?>
 <div class="fs-wrap">
   <div class="schedule" id="facultyScheduleGrid">
     <div class="cell header" style="grid-column:1 / 3;grid-row:1">Time</div>
@@ -350,12 +417,13 @@ require '../includes/faculty_header.php';
       <span class="rz" title="Drag bottom edge to adjust end time"></span>
     </div>
     <?php endforeach; ?>
+    <?php tb_render_blocks($blocks); ?>
   </div>
 </div>
 <?php if ($hidden): ?>
 <p class="tt-legend no-print"><?= $hidden ?> class<?= $hidden === 1 ? '' : 'es' ?> fall in the lunch hour or outside 7 AM – 7 PM and aren't drawn. Your dashboard lists everything.</p>
 <?php endif; ?>
-<?php endif; ?>
+</div>
 </section>
 
 <script>
@@ -369,10 +437,14 @@ require '../includes/faculty_header.php';
     const roomBar       = document.getElementById('roomChangeBar');
     const roomBarLabel  = document.getElementById('roomBarLabel');
     const roomSelect    = document.getElementById('roomChangeSelect');
+    const facultyNote   = document.getElementById('facultyNote');
+    const csrfToken     = <?= json_encode(csrf_token()) ?>;
+    const requestArea   = sendBtn.closest('.f-card') || grid;
 
     let draggedBlock  = null;
     let selectedBlock = null;
     let isResizing    = false;
+    let submittingChanges = false;
 
     const toSqlTime = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}:00`;
     const toLabelTime = m => {
@@ -440,7 +512,7 @@ require '../includes/faculty_header.php';
     }
 
     function hasOverlap(movingEl, col, r1, r2) {
-        return Array.from(grid.querySelectorAll('.tt-entry')).some(other => {
+        return Array.from(grid.querySelectorAll('.tt-entry, .wl-blk')).some(other => {
             if (other === movingEl) return false;
             return Number(other.dataset.currCol) === col &&
                 (r1 < Number(other.dataset.currR2) && r2 > Number(other.dataset.currR1));
@@ -459,13 +531,22 @@ require '../includes/faculty_header.php';
     }
 
     function updateControls() {
-        const n = getMovedBlocks().length;
+        const workloadChanges = window.getFacultyTimeBlockChanges ? window.getFacultyTimeBlockChanges() : [];
+        const n = getMovedBlocks().length + workloadChanges.length;
         countEl.textContent = n === 0 ? 'No pending changes' : `${n} change${n === 1 ? '' : 's'} ready to send`;
         sendBtn.disabled = n === 0;
         resetBtn.disabled = n === 0;
-        sendBtn.title  = n === 0 ? 'Move, resize or change the room of a class first' : 'Send your requested changes to the chair';
+        sendBtn.title  = n === 0 ? 'Make a schedule, function, or designation change first' : 'Send all your changes to the chair';
         resetBtn.title = n === 0 ? 'Nothing to reset yet' : 'Undo all changes you have not sent yet';
     }
+    document.addEventListener('faculty-workload-changes', updateControls);
+    window.addEventListener('beforeunload', e => {
+        if (submittingChanges) return;
+        const workloadChanges = window.getFacultyTimeBlockChanges ? window.getFacultyTimeBlockChanges() : [];
+        if (!getMovedBlocks().length && !workloadChanges.length) return;
+        e.preventDefault();
+        e.returnValue = '';
+    });
 
     function refreshMetaLabel(block) {
         const meta = block.querySelector('.tt-meta-label');
@@ -679,6 +760,7 @@ require '../includes/faculty_header.php';
     });
 
     resetBtn.addEventListener('click', () => {
+        if (window.resetFacultyTimeBlockChanges) window.resetFacultyTimeBlockChanges();
         grid.querySelectorAll('.tt-entry').forEach(b => {
             const origSpan = Math.max(1, Math.round((Number(b.dataset.origEndMin) - Number(b.dataset.origStartMin)) / 30));
             b.dataset.rowSpan = String(origSpan);
@@ -705,9 +787,10 @@ require '../includes/faculty_header.php';
 
     sendBtn.addEventListener('click', async () => {
         const moved = getMovedBlocks();
-        if (!moved.length) return;
+        const timeBlocks = window.getFacultyTimeBlockChanges ? window.getFacultyTimeBlockChanges() : [];
+        if (!moved.length && !timeBlocks.length) return;
 
-        const note = prompt('Optional note for the chair (leave blank if none):', '') ?? '';
+        const note = facultyNote.value.trim().slice(0, 200);
         const requests = moved.map(b => ({
             schedule_id: Number(b.dataset.scheduleId),
             old_day: b.dataset.origDay,
@@ -718,25 +801,29 @@ require '../includes/faculty_header.php';
             new_start: toSqlTime(Number(b.dataset.currStartMin)),
             new_end: toSqlTime(Number(b.dataset.currEndMin)),
             new_room_id: Number(b.dataset.currRoomId || b.dataset.origRoomId || 0),
-            faculty_note: note.trim().slice(0, 200)
+            faculty_note: note
         }));
 
         sendBtn.disabled = true;
         countEl.textContent = 'Sending request...';
+        submittingChanges = true;
+        requestArea.style.pointerEvents = 'none';
 
         try {
             const res = await fetch('request_schedule_change.php', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ requests })
+                body: JSON.stringify({ csrf_token: csrfToken, requests, time_blocks: timeBlocks })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.ok === false) {
                 throw new Error(data.message || 'Unable to send schedule change request.');
             }
-            alert('Schedule change request sent to the chair.');
+            alert('All selected schedule, function, and designation changes were sent to the chair.');
             window.location.reload();
         } catch (err) {
+            submittingChanges = false;
+            requestArea.style.pointerEvents = '';
             alert(err.message);
             updateControls();
         }
@@ -744,4 +831,4 @@ require '../includes/faculty_header.php';
 })();
 </script>
 
-<?php require '../includes/footer.php'; ?>
+<?php tb_render_script(); require '../includes/footer.php'; ?>

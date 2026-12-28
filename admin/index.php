@@ -77,7 +77,7 @@ require '../includes/header.php';
 
 <section class="page-section">
   <?php if ($pendingApprovals): ?>
-  <a href="approvals.php" class="ui-notice" style="display:block;text-decoration:none"><strong><?= $pendingApprovals ?> request<?= $pendingApprovals === 1 ? '' : 's' ?></strong> from instructors (designations and overload sessions) are waiting for the chair. Review them →</a>
+  <a href="approvals.php" class="ui-notice" style="display:block;text-decoration:none"><strong><?= $pendingApprovals ?> request<?= $pendingApprovals === 1 ? '' : 's' ?></strong> from instructors (designations, overload sessions and plotted time) are waiting for the chair. Review them →</a>
   <?php endif; ?>
   <div class="dash-welcome">
     <div>

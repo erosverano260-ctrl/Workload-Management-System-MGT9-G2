@@ -1,8 +1,10 @@
 <?php
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/ui.php';
 require_once __DIR__ . '/../includes/schedule_helpers.php';
 require_once __DIR__ . '/../includes/notify.php';
+require_once __DIR__ . '/../includes/time_blocks.php';
 
 requireRole('faculty');
 header('Content-Type: application/json; charset=utf-8');
@@ -16,6 +18,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $conn = (new database())->connect();
 ensure_schedule_change_schema($conn);
 ensure_approval_schema($conn);
+ensure_time_block_schema($conn);
 
 /* Add new_room_id column if not yet present */
 try {
@@ -34,10 +37,17 @@ if ($facultyId <= 0) {
 }
 
 $payload = json_decode(file_get_contents('php://input') ?: '', true);
+$csrf = (string)($payload['csrf_token'] ?? '');
+if (!hash_equals(csrf_token(), $csrf)) {
+    http_response_code(403);
+    echo json_encode(['ok' => false, 'message' => 'Your session expired. Reload the page.']);
+    exit;
+}
 $items = $payload['requests'] ?? [];
-if (!is_array($items) || !$items) {
+$timeBlockChanges = $payload['time_blocks'] ?? [];
+if (!is_array($items) || !is_array($timeBlockChanges) || (!$items && !$timeBlockChanges)) {
     http_response_code(400);
-    echo json_encode(['ok' => false, 'message' => 'No schedule changes were submitted.']);
+    echo json_encode(['ok' => false, 'message' => 'No changes were submitted.']);
     exit;
 }
 
@@ -125,19 +135,74 @@ try {
         $created++;
     }
 
-    if ($created === 0) {
-        throw new RuntimeException('No valid schedule changes were found.');
+    $blockChangesCreated = 0;
+    foreach ($timeBlockChanges as $change) {
+        if (!is_array($change)) {
+            throw new RuntimeException('Invalid function or designation change.');
+        }
+        $action = (string)($change['action'] ?? '');
+        if ($action === 'create') {
+            $type = (string)($change['type'] ?? '');
+            $key = (string)($change['key'] ?? '');
+            $customName = null;
+            if ($type === 'designation' && $key === 'custom') {
+                $customName = trim((string)($change['custom_name'] ?? ''));
+                if ($customName === '' || mb_strlen($customName) > 100) {
+                    throw new RuntimeException('Enter a designation name up to 100 characters.');
+                }
+                $key = 'custom_' . substr(hash('sha256', mb_strtolower($customName, 'UTF-8')), 0, 32);
+            }
+            $days = $change['days'] ?? [];
+            if (!is_array($days)) {
+                throw new RuntimeException('Choose at least one day for each function or designation.');
+            }
+            $err = tb_create(
+                $conn,
+                $facultyId,
+                $type,
+                $key,
+                $days,
+                (int)($change['start'] ?? 0),
+                (int)($change['end'] ?? 0),
+                $customName
+            );
+            if ($err !== null) throw new RuntimeException($err);
+            $blockChangesCreated++;
+        } elseif ($action === 'move') {
+            $err = tb_move(
+                $conn,
+                $facultyId,
+                (int)($change['block_id'] ?? 0),
+                (string)($change['day'] ?? ''),
+                (int)($change['start'] ?? 0),
+                (int)($change['end'] ?? 0)
+            );
+            if ($err !== null) throw new RuntimeException($err);
+            $blockChangesCreated++;
+        } elseif ($action === 'delete') {
+            $err = tb_delete($conn, $facultyId, (int)($change['block_id'] ?? 0));
+            if ($err !== null) throw new RuntimeException($err);
+            $blockChangesCreated++;
+        } else {
+            throw new RuntimeException('Unknown function or designation change.');
+        }
     }
 
-    $msg = ($inst['faculty_name'] ?? 'An instructor') . ' requested ' . $created . ' schedule change(s).';
-    if ($res = $conn->query("SELECT admin_id FROM admins")) {
-        while ($row = $res->fetch_assoc()) {
-            notify($conn, 'admin', (int)$row['admin_id'], 'request', $msg, 'requests.php');
+    if ($created === 0 && $blockChangesCreated === 0) {
+        throw new RuntimeException('No valid changes were found.');
+    }
+
+    if ($created > 0) {
+        $msg = ($inst['faculty_name'] ?? 'An instructor') . ' requested ' . $created . ' schedule change(s).';
+        if ($res = $conn->query("SELECT admin_id FROM admins")) {
+            while ($row = $res->fetch_assoc()) {
+                notify($conn, 'admin', (int)$row['admin_id'], 'request', $msg, 'requests.php');
+            }
         }
     }
 
     $conn->commit();
-    echo json_encode(['ok' => true, 'created' => $created]);
+    echo json_encode(['ok' => true, 'created' => $created + $blockChangesCreated]);
 } catch (Throwable $e) {
     $conn->rollback();
     http_response_code(400);

@@ -17,15 +17,18 @@ function session_hours(array $s): float { return (timeToMin($s['end_time']) - ti
  *   overload                comp - allowed (never negative)
  *   claim / credit          whole overload hours that can be claimed as 1-hour sessions / the leftover below 1 = Teaching Service Credit
  *   serviceCredit           from approved designations (Chair / Dean excluded); NOT part of the 40 hours
- *   regular + other + desHrs = weekTotal   (the 40-hour week; overload and service credits sit outside it)
+ *   regular + approved function blocks + approved designation blocks = weekTotal
  */
-function faculty_load(array $entries, array $designations, array $sessions): array {
+function faculty_load(array $entries, array $designations, array $sessions, array $otherWorkload = []): array {
     $w = workload_summary($entries);
     $desHrs = 0.0; $svc = 0.0;
     foreach ($designations as $d) { $desHrs += (float)$d['hours']; $svc += designation_credit($d); }
 
     $regular = min($w['comp'], $w['allowed']);
-    $other   = max(0.0, FACULTY_WEEK_HOURS - $regular - $desHrs);     // research / extension / IMP / consultation take the rest
+    $other = 0.0;
+    foreach (['research', 'extension', 'imp', 'consultation'] as $key) {
+        $other += (float)($otherWorkload[$key . '_hrs'] ?? 0.0);
+    }
     $appr = 0.0; $pend = 0.0;
     foreach ($sessions as $s) {
         if ($s['status'] === 'Approved') $appr += session_hours($s);
@@ -35,7 +38,7 @@ function faculty_load(array $entries, array $designations, array $sessions): arr
         'desHrs' => round($desHrs, 1), 'serviceCredit' => round($svc, 1),
         'regular' => round($regular, 1), 'other' => round($other, 1),
         'weekTotal' => round($regular + $other + $desHrs, 1),
-        'over40' => round(max(0.0, $regular + $desHrs - FACULTY_WEEK_HOURS), 1),
+        'over40' => round(max(0.0, $regular + $other + $desHrs - FACULTY_WEEK_HOURS), 1),
         'sessApproved' => $appr, 'sessPending' => $pend,
         'claimLeft' => max(0.0, $w['claim'] - $appr - $pend),
     ];
@@ -43,7 +46,12 @@ function faculty_load(array $entries, array $designations, array $sessions): arr
 
 /** Load for one instructor straight from the database (all sessions, so Pending / Approved are both known). */
 function faculty_load_for(mysqli $c, int $facultyId): array {
-    return faculty_load(load_program_entries($c, 'faculty', $facultyId), load_designations($c, $facultyId), load_overload_sessions($c, $facultyId));
+    return faculty_load(
+        load_program_entries($c, 'faculty', $facultyId),
+        load_designations($c, $facultyId),
+        load_overload_sessions($c, $facultyId),
+        load_other_workload($c, $facultyId)
+    );
 }
 
 /* ====================== the chair's decisions ====================== */
@@ -59,8 +67,8 @@ function decide_designation(mysqli $c, int $fdId, bool $approve, string $note): 
 
     if ($approve) {                                         // the 40-hour week is a hard limit
         $L = faculty_load_for($c, $fid);
-        if ($L['regular'] + $L['desHrs'] + (float)$r['hours'] > FACULTY_WEEK_HOURS)
-            return 'Approving "' . $r['name'] . '" would put this instructor over the ' . FACULTY_WEEK_HOURS . '-hour week (teaching ' . nf($L['regular']) . ' + designations ' . nf($L['desHrs']) . ' + this ' . nf($r['hours']) . '). Reject it or lower its hours first.';
+        if ($L['regular'] + $L['other'] + $L['desHrs'] + (float)$r['hours'] > FACULTY_WEEK_HOURS)
+            return 'Approving "' . $r['name'] . '" would put this instructor over the ' . FACULTY_WEEK_HOURS . '-hour week (teaching ' . nf($L['regular']) . ' + other functions ' . nf($L['other']) . ' + designations ' . nf($L['desHrs']) . ' + this ' . nf($r['hours']) . '). Reject it or lower its hours first.';
     }
     $status = $approve ? 'Approved' : 'Rejected';
     $st = $c->prepare("UPDATE faculty_designations SET status = ?, decided_at = NOW(), decision_note = ? WHERE fd_id = ? AND status = 'Pending'");
@@ -85,7 +93,7 @@ function decide_session(mysqli $c, int $sessionId, bool $approve, string $note):
     if ($approve) {
         if (abs(session_hours($s) - 1.0) > 0.001) return 'Only 1-hour sessions can be accepted (' . $label . ' is ' . nf(session_hours($s)) . ' hours).';
         $entries = load_program_entries($c, 'faculty', $fid);
-        $L = faculty_load($entries, load_designations($c, $fid), load_overload_sessions($c, $fid));
+        $L = faculty_load($entries, load_designations($c, $fid), load_overload_sessions($c, $fid), load_other_workload($c, $fid));
         if ($L['sessApproved'] + 1 > $L['claim'] + 0.001)
             return 'This instructor only has ' . nf($L['claim']) . ' overload hour(s) to claim and ' . nf($L['sessApproved']) . ' are already approved.';
         $a = timeToMin($s['start_time']); $b = timeToMin($s['end_time']);

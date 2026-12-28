@@ -5,15 +5,18 @@ require '../includes/auth.php';
 require '../includes/ui.php';
 require '../includes/approvals.php';
 require_once '../includes/schedule_helpers.php';
+require_once '../includes/time_blocks.php';
 requireRole('admin');
 date_default_timezone_set('Asia/Manila');
 
 $conn = (new database())->connect();
 ensure_approval_schema($conn);
 ensure_schedule_change_schema($conn);
+ensure_time_block_schema($conn);
+ensure_workload_request_schema($conn);
 
 $reqTab = $_GET['tab'] ?? 'designations';
-$tab = in_array($reqTab, ['designations', 'sessions', 'schedules'], true) ? $reqTab : 'designations';
+$tab = in_array($reqTab, ['designations', 'sessions', 'schedules', 'blocks'], true) ? $reqTab : 'designations';
 $t12 = fn(string $t) => date('g:i A', strtotime($t));
 
 /* ---------- POST: the chair approves or rejects (post -> redirect -> get) ---------- */
@@ -34,7 +37,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash_set('error', 'No decision was received, so nothing was changed. Please press Approve or Reject again.');
             redirect('approvals.php?tab=' . $errTab);
         }
-        if ($action === 'reopen') {                                   // undo a decision: back to Pending, note cleared, instructor told
+        if ($action === 'block_decide' || $action === 'block_bulk' || $action === 'drop_decide') {
+            $tab = 'blocks';
+            if (!in_array($decision, ['approve', 'reject'], true)) { flash_set('error', 'No decision was received, so nothing was changed.'); redirect('approvals.php?tab=blocks'); }
+            if ($action === 'drop_decide') $errs = array_filter([decide_workload_request($conn, (int)($_POST['request_id'] ?? 0), $approve, $note)]);
+            else {
+                $ids = [(int)($_POST['block_id'] ?? 0)];
+                if ($action === 'block_bulk') {
+                    $fid = (int)($_POST['faculty_id'] ?? 0);
+                    $st = $conn->prepare("SELECT block_id FROM faculty_time_blocks WHERE faculty_id = ? AND (status = 'Pending' OR remove_requested = 1) ORDER BY remove_requested DESC, block_id");
+                    $st->bind_param('i', $fid); $st->execute();
+                    $ids = array_column($st->get_result()->fetch_all(MYSQLI_ASSOC), 'block_id');
+                }
+                $errs = [];
+                foreach ($ids as $bid) if ($e = tb_decide($conn, (int)$bid, $approve, $note)) $errs[] = $e;
+            }
+            $errs ? flash_set('error', implode(' | ', array_unique($errs))) : flash_set('success', 'Request ' . $word . '. The instructor was notified.');
+        } elseif ($action === 'reopen') {                                   // undo a decision: back to Pending, note cleared, instructor told
             $id = (int)($_POST['rid'] ?? 0);
             if (($_POST['kind'] ?? '') === 'design') {
                 $tab = 'designations';
@@ -116,6 +135,12 @@ $history = $conn->query("(SELECT 'Designation' AS kind, fd.fd_id AS rid, f.facul
                           FROM schedule_change_requests r JOIN faculty f ON f.faculty_id = r.faculty_id WHERE r.status <> 'Pending')
                          ORDER BY decided_at DESC LIMIT 15")->fetch_all(MYSQLI_ASSOC);
 
+$blockRows = $conn->query("SELECT b.*, f.faculty_name FROM faculty_time_blocks b JOIN faculty f ON f.faculty_id = b.faculty_id
+                           WHERE b.status = 'Pending' OR b.remove_requested = 1
+                           ORDER BY f.faculty_name, FIELD(b.day_of_week,'Monday','Tuesday','Wednesday','Thursday','Friday'), b.start_time")->fetch_all(MYSQLI_ASSOC);
+$blocksBy = []; foreach ($blockRows as $r) $blocksBy[(int)$r['faculty_id']][] = $r;
+$drops = $conn->query("SELECT r.*, f.faculty_name FROM faculty_workload_requests r JOIN faculty f ON f.faculty_id = r.faculty_id WHERE r.status = 'Pending' ORDER BY r.created_at")->fetch_all(MYSQLI_ASSOC);
+
 require '../includes/header.php';
 $flash = flash_get();
 ?>
@@ -129,9 +154,8 @@ $flash = flash_get();
 <?php if ($flash): ?><div class="flash <?= h($flash['type']) ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
 
 <nav class="ap-tabs">
-    <a href="?tab=designations" class="<?= $tab === 'designations' ? 'on' : '' ?>">Designation requests <span class="ap-count"><?= count($designations) ?></span></a>
-    <a href="?tab=sessions" class="<?= $tab === 'sessions' ? 'on' : '' ?>">Overload sessions <span class="ap-count"><?= count($sessRows) ?></span></a>
     <a href="?tab=schedules" class="<?= $tab === 'schedules' ? 'on' : '' ?>">Schedule changes <span class="ap-count"><?= count($scheduleChanges) ?></span></a>
+    <a href="?tab=blocks" class="<?= $tab === 'blocks' ? 'on' : '' ?>">Functions &amp; designation time <span class="ap-count"><?= count($blockRows) + count($drops) ?></span></a>
 </nav>
 
 <?php if ($tab === 'designations'): ?>
@@ -186,6 +210,37 @@ $flash = flash_get();
     <?php endif; ?>
   </div>
   <?php endforeach; endif; ?>
+
+<?php elseif ($tab === 'blocks'): ?>
+  <?php
+  $buttons = '<input type="text" name="note" maxlength="200" placeholder="Note (optional)" aria-label="Note">
+              <button type="submit" name="decision" value="approve" class="primary-btn">Approve</button>
+              <button type="submit" name="decision" value="reject" class="danger-btn">Reject</button>';
+  if (!$blocksBy && !$drops): ?><div class="empty">No plotted time or removals are waiting.</div><?php endif;
+  foreach ($blocksBy as $fid => $list): ?>
+  <div class="ap-card ap-block">
+    <div class="ap-main"><strong><?= h($list[0]['faculty_name']) ?></strong></div>
+    <table class="ap-table">
+      <?php foreach ($list as $b): ?>
+      <tr><td><?= $b['remove_requested'] ? 'Remove' : ($b['replaces_id'] ? 'New time' : 'Add') ?></td><td><?= h($b['item_name']) ?></td>
+          <td><?= h($b['day_of_week']) ?> <?= h(rangeLabel($b['start_time'], $b['end_time'])) ?></td><td><?= nf(session_hours($b)) ?> hr</td>
+          <td><form method="post" class="ap-form inline"><?= csrf_field() ?><input type="hidden" name="action" value="block_decide"><input type="hidden" name="block_id" value="<?= (int)$b['block_id'] ?>"><?= $buttons ?></form></td></tr>
+      <?php endforeach; ?>
+    </table>
+    <?php if (count($list) > 1): ?>
+    <form method="post" class="ap-form ap-bulk"><?= csrf_field() ?><input type="hidden" name="action" value="block_bulk"><input type="hidden" name="faculty_id" value="<?= (int)$fid ?>">
+      <span>All <?= count($list) ?> for <?= h($list[0]['faculty_name']) ?>:</span>
+      <button type="submit" name="decision" value="approve" class="outline-btn">Approve all</button>
+      <button type="submit" name="decision" value="reject" class="outline-btn">Reject all</button></form>
+    <?php endif; ?>
+  </div>
+  <?php endforeach;
+  foreach ($drops as $d): ?>
+  <div class="ap-card">
+    <div class="ap-main"><strong><?= h($d['faculty_name']) ?></strong> asked to <?= h($d['action_type']) ?> <strong><?= h($d['item_name']) ?></strong> (<?= nf($d['hours']) ?> hrs)</div>
+    <form method="post" class="ap-form"><?= csrf_field() ?><input type="hidden" name="action" value="drop_decide"><input type="hidden" name="request_id" value="<?= (int)$d['request_id'] ?>"><?= $buttons ?></form>
+  </div>
+  <?php endforeach; ?>
 
 <?php else: ?>
   <?php if (!$scheduleChanges): ?><div class="empty">No schedule change requests are waiting.</div>
