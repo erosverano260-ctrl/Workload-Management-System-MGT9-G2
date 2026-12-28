@@ -438,7 +438,7 @@ function ensure_other_workload_schema(mysqli $c): void {
 
 function load_other_workload(mysqli $c, int $facultyId): array {
     ensure_other_workload_schema($c);
-    $defaults = [
+    $workload = [
         'research_hrs' => 0.0,
         'extension_hrs' => 0.0,
         'imp_hrs' => 0.0,
@@ -446,25 +446,24 @@ function load_other_workload(mysqli $c, int $facultyId): array {
         'extra_designation_hrs' => 0.0,
         'extra_designation_label' => '',
     ];
-    if ($facultyId <= 0) return $defaults;
+    if ($facultyId <= 0) return $workload;
 
-    try {
-        $st = $c->prepare("SELECT research_hrs, extension_hrs, imp_hrs, consultation_hrs, extra_designation_hrs, extra_designation_label
-                           FROM faculty_other_workload WHERE faculty_id = ? LIMIT 1");
-        if (!$st) return $defaults;
-        $st->bind_param('i', $facultyId);
-        $st->execute();
-        $row = $st->get_result()->fetch_assoc();
-        if (!$row) return $defaults;
-        return [
-            'research_hrs' => (float)$row['research_hrs'],
-            'extension_hrs' => (float)$row['extension_hrs'],
-            'imp_hrs' => (float)$row['imp_hrs'],
-            'consultation_hrs' => (float)$row['consultation_hrs'],
-            'extra_designation_hrs' => (float)$row['extra_designation_hrs'],
-            'extra_designation_label' => (string)$row['extra_designation_label'],
-        ];
-    } catch (Throwable $e) {
-        return $defaults;
+    $st = $c->prepare("SELECT extra_designation_hrs, extra_designation_label
+                       FROM faculty_other_workload WHERE faculty_id = ? LIMIT 1");
+    $st->bind_param('i', $facultyId);
+    $st->execute();
+    if ($row = $st->get_result()->fetch_assoc()) {
+        $workload['extra_designation_hrs'] = (float)$row['extra_designation_hrs'];
+        $workload['extra_designation_label'] = (string)$row['extra_designation_label'];
     }
+
+    require_once __DIR__ . '/time_blocks.php';
+    foreach (tb_approved_blocks($c, $facultyId) as $block) {
+        if ($block['item_type'] !== 'function') continue;
+        $field = $block['item_key'] . '_hrs';
+        if (array_key_exists($field, $workload)) {
+            $workload[$field] += (timeToMin($block['end_time']) - timeToMin($block['start_time'])) / 60;
+        }
+    }
+    return $workload;
 }

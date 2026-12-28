@@ -164,7 +164,8 @@ try {
                 $days,
                 (int)($change['start'] ?? 0),
                 (int)($change['end'] ?? 0),
-                $customName
+                $customName,
+                (string)($change['color'] ?? '')
             );
             if ($err !== null) throw new RuntimeException($err);
             $blockChangesCreated++;

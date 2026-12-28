@@ -26,7 +26,7 @@ try {
             if ($customName === '' || mb_strlen($customName) > 100) $out('Enter a designation name up to 100 characters.');
             $key = 'custom_' . substr(hash('sha256', mb_strtolower($customName, 'UTF-8')), 0, 32);
         }
-        $err = tb_create($c, $fid, $type, $key, (array)($in['days'] ?? []), $s, $e, $customName);
+        $err = tb_create($c, $fid, $type, $key, (array)($in['days'] ?? []), $s, $e, $customName, (string)($in['color'] ?? ''));
     }
     elseif ($action === 'move')   $err = tb_move($c, $fid, $id, (string)($in['day'] ?? ''), $s, $e);
     elseif ($action === 'delete') $err = tb_delete($c, $fid, $id);

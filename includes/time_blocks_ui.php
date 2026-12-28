@@ -13,7 +13,7 @@ function tb_render_blocks(array $blocks): void {
             . '" data-orig-col="' . $col . '" data-orig-r1="' . $r1 . '" data-orig-r2="' . $r2 . '" data-orig-day="' . h($b['day_of_week']) . '" data-orig-start="' . $s . '" data-orig-end="' . $e
             . '" data-day="' . h($b['day_of_week']) . '" data-start="' . $s . '" data-end="' . $e
             . '" data-status="' . h($b['status']) . '" data-state="' . h($state) . '" data-item-type="' . h($b['item_type']) . '" data-item-key="' . h($b['item_key']) . '" data-item-name="' . h($b['item_name']) . '" data-remove-requested="' . (int)$b['remove_requested']
-            . '" style="grid-column:' . $col . ';grid-row:' . $r1 . ' / ' . $r2 . ';--wl:' . TB_COLORS[$b['item_type']] . '" title="' . h($b['item_name'] . ' · ' . rangeLabel($b['start_time'], $b['end_time']) . ' · ' . $state) . '">'
+            . '" style="grid-column:' . $col . ';grid-row:' . $r1 . ' / ' . $r2 . ';--wl:' . h(tb_block_color($b['item_type'], $b['block_color'] ?? null) ?? TB_COLORS[$b['item_type']]) . '" title="' . h($b['item_name'] . ' · ' . rangeLabel($b['start_time'], $b['end_time']) . ' · ' . $state) . '">'
             . ($b['remove_requested'] ? '' : '<button type="button" class="wl-x no-print" aria-label="Remove block">×</button>')
             . '<strong>' . h($b['item_name']) . '</strong><span>' . h(rangeLabel($b['start_time'], $b['end_time'])) . '</span><span class="no-print">' . $state . '</span>'
             . ($b['remove_requested'] ? '' : '<i class="wl-rz no-print"></i>') . '</div>';
@@ -42,6 +42,7 @@ function tb_render_tools(array $catalog, array $blocks): void {
  .wl-dialog label{display:block;margin:0 0 10px;font-size:13px;font-weight:600}
  .wl-dialog select{width:100%;height:36px;margin-top:4px}
  .wl-dialog input[type="text"]{width:100%;height:36px;margin-top:4px;padding:0 8px;box-sizing:border-box}
+ .wl-dialog input[type="color"]{width:100%;height:38px;margin-top:4px;padding:3px;box-sizing:border-box;cursor:pointer}
  .wl-custom-name{display:none}
  .wl-custom-name.is-visible{display:block}
  .wl-days{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 12px;font-size:13px}
@@ -92,6 +93,7 @@ function tb_render_tools(array $catalog, array $blocks): void {
   <div class="wl-days"><?php foreach (FAC_DAYS as $d): ?><label><input type="checkbox" value="<?= $d ?>"><?= substr($d, 0, 3) ?></label><?php endforeach; ?></div>
   <label>Start<select id="wlStart"></select></label>
   <label>End<select id="wlEnd"></select></label>
+  <label>Block color<input id="wlColor" type="color" value="<?= TB_COLORS['function'] ?>"></label>
   <div class="wl-error" id="wlError" role="alert"></div>
   <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="outline-btn" id="wlCancel">Cancel</button><button type="button" class="primary-btn" id="wlSave">Add to changes</button></div>
 </dialog>
@@ -220,7 +222,7 @@ function tb_render_script(): void { ?>
         block.dataset.end = create.end;
         block.style.gridColumn = String(col);
         block.style.gridRow = `${r1} / ${r2}`;
-        block.style.setProperty('--wl', '#c9b6f2');
+        block.style.setProperty('--wl', create.color);
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'wl-x no-print';
@@ -291,12 +293,14 @@ function tb_render_script(): void { ?>
     $('wlItem').addEventListener('change', () => {
         $('wlCustomName').value = '';
         setCustomNameVisibility();
+        $('wlColor').value = $('wlItem').value.startsWith('function:') ? '<?= TB_COLORS['function'] ?>' : '<?= TB_COLORS['designation'] ?>';
     });
 
     function openDialog(day, start, item, customName) {
         if (item) $('wlItem').value = item;
         $('wlCustomName').value = customName || '';
         setCustomNameVisibility();
+        $('wlColor').value = $('wlItem').value.startsWith('function:') ? '<?= TB_COLORS['function'] ?>' : '<?= TB_COLORS['designation'] ?>';
         dlg.querySelectorAll('.wl-days input').forEach(checkbox => checkbox.checked = checkbox.value === day);
         $('wlStart').value = start;
         fillEnd();
@@ -316,6 +320,8 @@ function tb_render_script(): void { ?>
         }
         const selected = $('wlItem').selectedOptions[0];
         const name = type === 'function' ? selected.textContent : (customName || selected.textContent);
+        const color = $('wlColor').value;
+        if (!/^#[0-9a-f]{6}$/i.test(color)) { $('wlError').textContent = 'Choose a valid block color.'; return; }
         days.forEach(day => {
             const create = {
                 action: 'create',
@@ -326,7 +332,8 @@ function tb_render_script(): void { ?>
                 name,
                 days: [day],
                 start: +$('wlStart').value,
-                end: +$('wlEnd').value
+                end: +$('wlEnd').value,
+                color
             };
             pendingCreates.set(create.local_id, create);
             makeLocalBlock(create);

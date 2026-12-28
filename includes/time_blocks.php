@@ -11,17 +11,30 @@ require_once __DIR__ . '/notify.php';
 const TB_FUNCTIONS = ['research' => 'Research', 'extension' => 'Extension', 'imp' => 'IMP', 'consultation' => 'Consultation'];
 const TB_COLORS = ['function' => '#8fd3c8', 'designation' => '#c9b6f2'];
 
+function tb_block_color(string $type, ?string $color = null): ?string {
+    if (!isset(TB_COLORS[$type])) return null;
+    if ($color === null || trim($color) === '') return TB_COLORS[$type];
+    return preg_match('/^#[0-9a-fA-F]{6}$/', $color) ? strtolower($color) : null;
+}
+
 function ensure_time_block_schema(mysqli $c): void {
     static $done = false; if ($done) return; $done = true;
     $c->query("CREATE TABLE IF NOT EXISTS faculty_time_blocks (
         block_id INT AUTO_INCREMENT PRIMARY KEY, faculty_id INT NOT NULL, semester_id INT NOT NULL DEFAULT 0,
         item_type ENUM('function','designation') NOT NULL, item_key VARCHAR(40) NOT NULL, item_name VARCHAR(120) NOT NULL,
+        block_color CHAR(7) NOT NULL DEFAULT '#8fd3c8',
         day_of_week VARCHAR(10) NOT NULL, start_time TIME NOT NULL, end_time TIME NOT NULL,
         status ENUM('Pending','Approved','Rejected') NOT NULL DEFAULT 'Pending',
         replaces_id INT NULL, remove_requested TINYINT(1) NOT NULL DEFAULT 0,
         decision_note VARCHAR(200) NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, decided_at DATETIME NULL,
         INDEX idx_tb_faculty (faculty_id, semester_id, status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $colorColumn = $c->query("SHOW COLUMNS FROM faculty_time_blocks LIKE 'block_color'");
+    if ($colorColumn && $colorColumn->num_rows === 0) {
+        $c->query("ALTER TABLE faculty_time_blocks ADD COLUMN block_color CHAR(7) NULL AFTER item_name");
+        $c->query("UPDATE faculty_time_blocks SET block_color = CASE WHEN item_type = 'designation' THEN '#c9b6f2' ELSE '#8fd3c8' END");
+        $c->query("ALTER TABLE faculty_time_blocks MODIFY block_color CHAR(7) NOT NULL DEFAULT '#8fd3c8'");
+    }
 }
 
 function tb_semester(mysqli $c): int {
@@ -61,7 +74,7 @@ function tb_approved_blocks(mysqli $c, int $fid): array {
 function tb_program_entries(mysqli $c, int $fid): array {
     $out = [];
     foreach (tb_approved_blocks($c, $fid) as $b) {
-        $out[] = $b + ['is_block' => true, 'cell_color' => TB_COLORS[$b['item_type']]];
+        $out[] = $b + ['is_block' => true, 'cell_color' => tb_block_color($b['item_type'], $b['block_color'] ?? null) ?? TB_COLORS[$b['item_type']]];
     }
     return $out;
 }
@@ -131,21 +144,24 @@ function tb_notify_chair(mysqli $c, int $fid): void {
     notify_admins($c, 'request', currentUserNameSafe($c, $fid) . ' plotted time for other functions / designations.', 'approvals.php?tab=blocks');
 }
 
-function tb_insert(mysqli $c, int $fid, string $type, string $key, string $name, string $day, int $s, int $e, ?int $replaces = null): void {
+function tb_insert(mysqli $c, int $fid, string $type, string $key, string $name, string $day, int $s, int $e, ?int $replaces = null, ?string $color = null): void {
     $sem = tb_semester($c); $st = sprintf('%02d:%02d:00', intdiv($s, 60), $s % 60); $en = sprintf('%02d:%02d:00', intdiv($e, 60), $e % 60);
-    $q = $c->prepare('INSERT INTO faculty_time_blocks (faculty_id, semester_id, item_type, item_key, item_name, day_of_week, start_time, end_time, replaces_id) VALUES (?,?,?,?,?,?,?,?,?)');
-    $q->bind_param('iissssssi', $fid, $sem, $type, $key, $name, $day, $st, $en, $replaces); $q->execute();
+    $color = tb_block_color($type, $color) ?? TB_COLORS[$type];
+    $q = $c->prepare('INSERT INTO faculty_time_blocks (faculty_id, semester_id, item_type, item_key, item_name, block_color, day_of_week, start_time, end_time, replaces_id) VALUES (?,?,?,?,?,?,?,?,?,?)');
+    $q->bind_param('iisssssssi', $fid, $sem, $type, $key, $name, $color, $day, $st, $en, $replaces); $q->execute();
 }
 
-function tb_create(mysqli $c, int $fid, string $type, string $key, array $days, int $s, int $e, ?string $customName = null): ?string {
+function tb_create(mysqli $c, int $fid, string $type, string $key, array $days, int $s, int $e, ?string $customName = null, ?string $color = null): ?string {
     ensure_time_block_schema($c);
     $item = tb_item($c, $type, $key, $customName);
     if (!$item) return 'Choose what to plot.';
+    $color = tb_block_color($type, $color);
+    if ($color === null) return 'Choose a valid block color.';
     $days = array_values(array_unique(array_filter($days, 'is_string')));
     if (!$days) return 'Choose at least one day.';
     foreach ($days as $d) if ($err = tb_slot_error($c, $fid, $d, $s, $e)) return $err;
     if ($err = tb_limit_error($c, $fid, $type, $key, count($days) * ($e - $s) / 60, [])) return $err;
-    foreach ($days as $d) tb_insert($c, $fid, $type, $key, $item['name'], $d, $s, $e);
+    foreach ($days as $d) tb_insert($c, $fid, $type, $key, $item['name'], $d, $s, $e, null, $color);
     tb_notify_chair($c, $fid);
     return null;
 }
@@ -160,7 +176,7 @@ function tb_move(mysqli $c, int $fid, int $id, string $day, int $s, int $e): ?st
     if ($err = tb_slot_error($c, $fid, $day, $s, $e, $ignore)) return $err;
     if ($err = tb_limit_error($c, $fid, $b['item_type'], $b['item_key'], ($e - $s) / 60, $ignore)) return $err;
     if ($b['status'] === 'Approved') {
-        tb_insert($c, $fid, $b['item_type'], $b['item_key'], $b['item_name'], $day, $s, $e, $id);
+        tb_insert($c, $fid, $b['item_type'], $b['item_key'], $b['item_name'], $day, $s, $e, $id, $b['block_color'] ?? null);
     } else {
         $st = sprintf('%02d:%02d:00', intdiv($s, 60), $s % 60); $en = sprintf('%02d:%02d:00', intdiv($e, 60), $e % 60);
         $q = $c->prepare('UPDATE faculty_time_blocks SET day_of_week = ?, start_time = ?, end_time = ? WHERE block_id = ? AND faculty_id = ?');
