@@ -22,7 +22,11 @@ function hasOverlap(mysqli $c, string $col, int $val, string $day, string $start
     $stmt = $c->prepare("SELECT 1 FROM schedules WHERE $col = ? AND day_of_week = ? AND start_time < ? AND end_time > ? AND schedule_id <> ? AND (? = 0 OR semester_id = ?) LIMIT 1");
     $stmt->bind_param('isssiii', $val, $day, $end, $start, $ignoreId, $activeSemesterId, $activeSemesterId);
     $stmt->execute();
-    return (bool)$stmt->get_result()->fetch_row();
+    if ($stmt->get_result()->fetch_row()) return true;
+    if ($col !== 'faculty_id') return false;
+    require_once __DIR__ . '/../includes/time_blocks.php';
+    foreach (tb_program_entries($c, $val) as $b) if ($b['day_of_week'] === $day && $start < $b['end_time'] && $end > substr($b['start_time'], 0, strlen($start))) return true;
+    return false;
 }
 
 /** True if this SECTION already has a class overlapping [start,end) that day (a section can't be in two places). */

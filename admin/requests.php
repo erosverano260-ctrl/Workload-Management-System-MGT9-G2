@@ -6,6 +6,7 @@ require '../includes/auth.php';
 require '../includes/ui.php';
 require '../includes/notify.php';
 require '../includes/schedule_helpers.php';
+require '../includes/workload_requests.php';
 requireRole('admin');
 date_default_timezone_set('Asia/Manila');
 
@@ -21,13 +22,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $note     = mb_substr(preg_replace('/[^\x20-\x7E]/', '', post_str('note')), 0, 200);
     $noteTxt  = $note !== '' ? ' Note from the chair: ' . $note : '';
 
-    if (!in_array($decision, ['Approved', 'Rejected'], true) || !in_array($kind, ['designation', 'overload', 'schedule_change'], true) || $id < 1) {
+    if (!in_array($decision, ['Approved', 'Rejected'], true) || !in_array($kind, ['designation', 'overload', 'schedule_change', 'workload_item'], true) || $id < 1) {
         flash_set('error', 'That request could not be processed.');
         redirect('requests.php');
     }
     $ok =$decision === 'Approved';
     try {
         ensure_approval_schema($conn);
+
+        if ($kind === 'workload_item') {
+            $err = decide_workload_request($conn, $id, $ok, $note);
+            if ($err !== null) { flash_set('error', $err); redirect('requests.php'); }
+            flash_set('success', 'Workload request ' . strtolower($decision) . '. The instructor has been notified.');
+            redirect('requests.php');
+        }
 
         if ($kind === 'schedule_change') {
             $err = decide_schedule_change($conn, $id,$ok, $note);
@@ -107,6 +115,8 @@ $scheduleChanges =$conn->query("SELECT r.request_id, r.old_day, r.old_start, r.o
                                  FROM schedule_change_requests r
                                  JOIN faculty f ON f.faculty_id = r.faculty_id
                                  WHERE r.status = 'Pending' ORDER BY r.created_at, r.request_id")->fetch_all(MYSQLI_ASSOC);
+ensure_workload_request_schema($conn);
+$workloadRequests=$conn->query("SELECT r.*,f.faculty_name FROM faculty_workload_requests r JOIN faculty f ON f.faculty_id=r.faculty_id WHERE r.status='Pending' ORDER BY r.created_at,r.request_id")->fetch_all(MYSQLI_ASSOC);
 $recent = [];
 try {
     ensure_approval_schema($conn);
@@ -114,7 +124,7 @@ try {
                             FROM notifications n JOIN faculty f ON f.faculty_id = n.user_id
                             WHERE n.user_role = 'faculty' AND n.type IN ('approved','rejected') ORDER BY n.notification_id DESC LIMIT 10")->fetch_all(MYSQLI_ASSOC);
 } catch (Throwable $e) {$recent = []; }
-$pending = count($designations) + count($sessions) + count($scheduleChanges);
+$pending = count($designations) + count($sessions) + count($scheduleChanges) + count($workloadRequests);
 
 require '../includes/header.php';
 $flash = flash_get();
@@ -141,6 +151,16 @@ $flash = flash_get();
 
 <?php if ($flash): ?><div class="flash <?= h($flash['type']) ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
 <div class="ui-notice">Approve or reject each request. The instructor gets a notification straight away, and you can add a short note that is included in it.</div>
+
+<div class="rq-card">
+  <h3>Other functions &amp; designation requests</h3>
+  <p class="rq-sub">Review faculty requests to add or drop approved workload items. Approved changes immediately update the official instructor class program.</p>
+  <div class="table-card">
+  <?php if (!$workloadRequests): ?><div class="empty">No pending other-function or designation requests.</div><?php else: ?>
+  <table><tr><th>INSTRUCTOR</th><th>ACTION</th><th>ITEM</th><th>HOURS / WEEK</th><th>REQUESTED</th><th>DECISION</th></tr>
+  <?php foreach($workloadRequests as $wr): ?><tr><td><strong><?= h($wr['faculty_name']) ?></strong></td><td><?= h(ucfirst($wr['action_type'])) ?></td><td><?= h($wr['item_name']) ?></td><td><?= h(nf($wr['hours'])) ?></td><td><?= h(time_ago($wr['created_at'])) ?></td><td><form method="post" class="rq-form"><?= csrf_field() ?><input type="hidden" name="kind" value="workload_item"><input type="hidden" name="id" value="<?= (int)$wr['request_id'] ?>"><input type="text" name="note" maxlength="200" placeholder="Optional note"><button class="primary-btn" name="decision" value="Approved">Approve</button><button class="danger-btn" name="decision" value="Rejected">Reject</button></form></td></tr><?php endforeach; ?>
+  </table><?php endif; ?></div>
+</div>
 
 <div class="rq-card">
   <h3>Schedule change requests</h3>

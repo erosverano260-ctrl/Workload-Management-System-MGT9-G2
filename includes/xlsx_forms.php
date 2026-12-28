@@ -109,12 +109,18 @@ function xl_instructor(XlsxBook $book, array $inst, array $entries, array $desig
     xl_info_row($sh, $r,     1, 'Name:', (string)$inst['faculty_name'], 'Term:', $c['term'] . ', S.Y. ' . $c['sy']);
     xl_info_row($sh, $r + 1, 1, 'Academic Rank:', '', 'Department:', $c['department'], false, true);
     xl_info_row($sh, $r + 2, 1, '', '', 'College:', $c['college_short']);
-    $r = xl_timetable($sh, $r + 4, 1, $entries, fn($e) => [$e['course_code'] . ' (' . type_tag($e) . ')', $e['section'], short_name($e['faculty_name']), $e['room_name']]);
+    $plotted = []; $ow = [];
+    if (!empty($GLOBALS['conn'])) {
+        require_once __DIR__ . '/time_blocks.php';
+        $plotted = tb_program_entries($GLOBALS['conn'], (int)$inst['faculty_id']);
+        $ow = load_other_workload($GLOBALS['conn'], (int)$inst['faculty_id']);
+    }
+    $r = xl_timetable($sh, $r + 4, 1, array_merge($entries, $plotted), fn($e) => !empty($e['is_block']) ? [$e['item_name'], $e['item_type'] === 'function' ? 'Other function' : 'Designation'] : [$e['course_code'] . ' (' . type_tag($e) . ')', $e['section'], short_name($e['faculty_name']), $e['room_name']]);
     $sh->height($r, 15);
     $sh->cell($r, 1, 'Indicate subject, year and section room, and number of students (Estimated)', ['sz' => 8, 'i' => 1, 'ha' => 'center'], 1, 6);
     $r += 2;
 
-    $FL = faculty_load($entries, $designations, $sessions); $w = $FL; $desHrs = $FL['desHrs'];      // lec + lab x 0.7, preps, 40-hr week, claim, service credits
+    $FL = faculty_load($entries, $designations, $sessions, $ow); $w = $FL; $desHrs = $FL['desHrs'];      // lec + lab x 0.7, preps, 40-hr week, claim, service credits
     $remarks = [['No. of Preparations:', (string)$w['preps']], ['Service Credits:', nf($FL['serviceCredit'])], ['Teaching Overload:', nf($w['overload'])],
                 ['Overload hrs to claim:', nf($w['claim'])], ['Teaching Service Credit:', nf($w['credit'])]];
 
@@ -161,12 +167,14 @@ function xl_instructor(XlsxBook $book, array $inst, array $entries, array $desig
     $sh->cell($r, 1, 'B. Other Functions:', $Lb);
     for ($i = 2; $i <= 4; $i++) $sh->cell($r, $i, '', $C);
     $sh->cell($r, 5, 'Total Number of Students:', $Lb, 1, 2); $r++;
-    foreach (['Research', 'Extension', 'IMP', 'Consultation'] as $o) {
+    $subB = 0.0;
+    foreach (['research' => 'Research', 'extension' => 'Extension', 'imp' => 'IMP', 'consultation' => 'Consultation'] as $k => $o) {
+        $h = (float)($ow[$k . '_hrs'] ?? 0); $subB += $h;
         $sh->height($r, 17); $sh->cell($r, 1, $o, $L);
-        for ($i = 2; $i <= 4; $i++) $sh->cell($r, $i, '', $C);
+        for ($i = 2; $i <= 4; $i++) $sh->cell($r, $i, $i === 4 && $h > 0 ? round($h, 1) : '', $C);
         $sh->cell($r, 5, '', $C, 1, 2); $r++;
     }
-    $sh->height($r, 17); $sh->cell($r, 1, 'Sub-Total', $Rb); $sh->cell($r, 2, '', $Sub); $sh->cell($r, 3, '', $Sub); $sh->cell($r, 4, round($FL['other'], 1), $Sub); $sh->cell($r, 5, 'fills the ' . FACULTY_WEEK_HOURS . '-hr week', $L, 1, 2); $r++;
+    $sh->height($r, 17); $sh->cell($r, 1, 'Sub-Total', $Rb); $sh->cell($r, 2, '', $Sub); $sh->cell($r, 3, '', $Sub); $sh->cell($r, 4, round($subB, 1), $Sub); $sh->cell($r, 5, 'toward the ' . FACULTY_WEEK_HOURS . '-hr week', $L, 1, 2); $r++;
 
     $sh->height($r, 17); $sh->cell($r, 1, 'C. Designation', $Lb);
     for ($i = 2; $i <= 4; $i++) $sh->cell($r, $i, '', $C);
@@ -180,8 +188,8 @@ function xl_instructor(XlsxBook $book, array $inst, array $entries, array $desig
         $sh->cell($r, 5, '', $C, 1, 2); $r++;
     }
     $sh->height($r, 17); $sh->cell($r, 1, 'Sub-Total', $Rb); $sh->cell($r, 2, '', $Sub); $sh->cell($r, 3, '', $Sub); $sh->cell($r, 4, round($desHrs, 1), $Sub); $sh->cell($r, 5, '', $C, 1, 2); $r++;
-    $sh->height($r, 18); $sh->cell($r, 1, 'Grand Total (A+B+C)', $Lb, 1, 3); $sh->cell($r, 4, round($FL['weekTotal'], 1), $Cb);
-    $sh->cell($r, 5, $FL['over40'] > 0 ? 'OVER ' . FACULTY_WEEK_HOURS . ' hrs by ' . nf($FL['over40']) : 'of ' . FACULTY_WEEK_HOURS . ' hrs', $Lb, 1, 2); $r += 2;
+    $sh->height($r, 18); $sh->cell($r, 1, 'Grand Total (A+B+C)', $Lb, 1, 3); $total = round($FL['comp'] + $subB + $desHrs, 1); $sh->cell($r, 4, $total, $Cb);   // same A + B + C as the printed form
+    $sh->cell($r, 5, $total > FACULTY_WEEK_HOURS ? 'OVER ' . FACULTY_WEEK_HOURS . ' hrs by ' . nf($total - FACULTY_WEEK_HOURS) : 'of ' . FACULTY_WEEK_HOURS . ' hrs', $Lb, 1, 2); $r += 2;
 
     // ---- Claim for Teaching Overload: approved 1-hour sessions, total session hours, teaching service credit ----
     $approved = array_values(array_filter($sessions, fn($x) => $x['status'] === 'Approved'));

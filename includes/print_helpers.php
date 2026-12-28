@@ -75,14 +75,44 @@ function load_overload_sessions(mysqli $c, int $facultyId): array {
     return $st->get_result()->fetch_all(MYSQLI_ASSOC);
 }
 
-/** An instructor's APPROVED designations (section C of the class program), with the hours and service credit each carries. */
+/** Approved designations with weekly hours summed from their active-semester plotted blocks. */
 function load_designations(mysqli $c, int $facultyId): array {
-    $st = $c->prepare("SELECT d.designation_id, d.name, d.hours, d.service_credit
-                       FROM faculty_designations fd JOIN designations d ON d.designation_id = fd.designation_id
-                       WHERE fd.faculty_id = ? AND fd.status = 'Approved' ORDER BY d.name");
-    $st->bind_param('i', $facultyId);
+    require_once __DIR__ . '/time_blocks.php';
+    ensure_time_block_schema($c);
+    $semesterId = tb_semester($c);
+    $st = $c->prepare("SELECT d.designation_id, d.name,
+                              COALESCE(SUM(TIMESTAMPDIFF(MINUTE, b.start_time, b.end_time)), 0) / 60 AS hours,
+                              d.service_credit
+                       FROM faculty_designations fd
+                       JOIN designations d ON d.designation_id = fd.designation_id
+                       LEFT JOIN faculty_time_blocks b
+                         ON b.faculty_id = fd.faculty_id AND b.semester_id = ?
+                        AND b.item_type = 'designation' AND b.item_key = CAST(d.designation_id AS CHAR)
+                        AND b.status = 'Approved'
+                       WHERE fd.faculty_id = ? AND fd.status = 'Approved'
+                       GROUP BY d.designation_id, d.name, d.service_credit
+                       ORDER BY d.name");
+    $st->bind_param('ii', $semesterId, $facultyId);
     $st->execute();
-    return $st->get_result()->fetch_all(MYSQLI_ASSOC);
+    $rows = $st->get_result()->fetch_all(MYSQLI_ASSOC);
+
+    $custom = $c->prepare("SELECT item_key, item_name,
+                                  SUM(TIMESTAMPDIFF(MINUTE, start_time, end_time)) / 60 AS hours
+                           FROM faculty_time_blocks
+                           WHERE faculty_id = ? AND semester_id = ? AND item_type = 'designation'
+                             AND LEFT(item_key, 7) = 'custom_' AND status = 'Approved'
+                           GROUP BY item_key, item_name ORDER BY item_name");
+    $custom->bind_param('ii', $facultyId, $semesterId);
+    $custom->execute();
+    foreach ($custom->get_result()->fetch_all(MYSQLI_ASSOC) as $designation) {
+        $rows[] = [
+            'designation_id' => $designation['item_key'],
+            'name' => $designation['item_name'],
+            'hours' => (float)$designation['hours'],
+            'service_credit' => 0.0
+        ];
+    }
+    return $rows;
 }
 
 if (!function_exists('ensure_other_workload_schema')) {
@@ -119,22 +149,16 @@ if (!function_exists('load_other_workload')) {
         ];
         if ($facultyId <= 0) return $defaults;
 
-        $st = $c->prepare("SELECT research_hrs, extension_hrs, imp_hrs, consultation_hrs, extra_designation_hrs, extra_designation_label
-                           FROM faculty_other_workload WHERE faculty_id = ? LIMIT 1");
-        if (!$st) return $defaults;
-        $st->bind_param('i', $facultyId);
-        $st->execute();
-        $row = $st->get_result()->fetch_assoc();
-        if (!$row) return $defaults;
-
-        return [
-            'research_hrs' => (float)$row['research_hrs'],
-            'extension_hrs' => (float)$row['extension_hrs'],
-            'imp_hrs' => (float)$row['imp_hrs'],
-            'consultation_hrs' => (float)$row['consultation_hrs'],
-            'extra_designation_hrs' => (float)$row['extra_designation_hrs'],
-            'extra_designation_label' => (string)$row['extra_designation_label'],
-        ];
+        require_once __DIR__ . '/time_blocks.php';
+        $mapped = $defaults;
+        foreach (tb_approved_blocks($c, $facultyId) as $block) {
+            if ($block['item_type'] !== 'function') continue;
+            $field = $block['item_key'] . '_hrs';
+            if (isset($mapped[$field])) {
+                $mapped[$field] += (timeToMin($block['end_time']) - timeToMin($block['start_time'])) / 60;
+            }
+        }
+        return $mapped;
     }
 }
 
@@ -259,11 +283,11 @@ function timetable_html(array $entries, callable $lines, array $days = FAC_DAYS,
 /* ====================== 1. INSTRUCTOR'S CLASS PROGRAM ====================== */
 function render_instructor_program(array $inst, array $entries, array $designations = [], array $sessions = [], array $otherWorkload = []): void {
     $c = pcfg();
-    $L = faculty_load($entries, $designations, $sessions);
 
     if (empty($otherWorkload) && !empty($GLOBALS['conn']) && ($GLOBALS['conn'] instanceof mysqli) && !empty($inst['faculty_id']) && function_exists('load_other_workload')) {
         $otherWorkload = load_other_workload($GLOBALS['conn'], (int)$inst['faculty_id']);
     }
+    $L = faculty_load($entries, $designations, $sessions, $otherWorkload);
 
     $ow = array_merge([
         'research_hrs' => 0.0,
@@ -308,7 +332,10 @@ function render_instructor_program(array $inst, array $entries, array $designati
     <tr><td class="k">Academic Rank:</td><td class="ul"></td><td class="k">Department:</td><td class="ul b"><?= h($c['department']) ?></td></tr>
     <tr><td></td><td></td><td class="k">College:</td><td class="ul"><?= h($c['college_short']) ?></td></tr>
   </table>
-  <?= timetable_html($entries, fn($e) => [$e['course_code'] . ' (' . type_tag($e) . ')', $e['section'], short_name($e['faculty_name']), $e['room_name']]) ?>
+  <?php // Approved function / designation blocks are included in both the grid and the workload totals.
+  $plotted = [];
+  if (!empty($GLOBALS['conn']) && !empty($inst['faculty_id'])) { require_once __DIR__ . '/time_blocks.php'; $plotted = tb_program_entries($GLOBALS['conn'], (int)$inst['faculty_id']); } ?>
+  <?= timetable_html(array_merge($entries, $plotted), fn($e) => !empty($e['is_block']) ? [$e['item_name'], $e['item_type'] === 'function' ? 'Other function' : 'Designation'] : [$e['course_code'] . ' (' . type_tag($e) . ')', $e['section'], short_name($e['faculty_name']), $e['room_name']]) ?>
   <p class="note">Indicate subject, year and section room, and number of students (Estimated)</p>
 
   <table class="wl">
@@ -327,7 +354,7 @@ function render_instructor_program(array $inst, array $entries, array $designati
     <?php foreach ($otherItems as [$label, $hrs]): ?>
     <tr><td class="l"><?= h($label) ?></td><td></td><td></td><td><?= $hrs > 0 ? nf($hrs) : '' ?></td><td colspan="2"></td></tr>
     <?php endforeach; ?>
-    <tr class="sub"><td class="r b">Sub-Total (fills the <?= nf($target40) ?>-hr week)</td><td></td><td></td><td><?= nf($subTotalB) ?></td><td colspan="2"></td></tr>
+    <tr class="sub"><td class="r b">Sub-Total (toward the <?= nf($target40) ?>-hr week)</td><td></td><td></td><td><?= nf($subTotalB) ?></td><td colspan="2"></td></tr>
 
     <tr><td class="l b">C. Designation</td><td></td><td></td><td></td><td colspan="2"></td></tr>
     <?php foreach ($designations as $dg): ?>

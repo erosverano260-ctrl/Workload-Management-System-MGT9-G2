@@ -278,6 +278,9 @@ function schedule_change_conflict(mysqli $c, array $baseRow, string $newDay, str
         }
     }
 
+    require_once __DIR__ . '/time_blocks.php';
+    foreach (tb_program_entries($c, $facultyId) as $b) if (tb_overlaps($b, $newDay, $sMin, $eMin)) return 'That time is taken by an approved ' . $b['item_name'] . ' block.';
+
     return null;
 }
 
